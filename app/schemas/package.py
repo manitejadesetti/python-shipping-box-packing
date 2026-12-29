@@ -1,30 +1,28 @@
 """Pydantic v2 request and response schemas for the shipping box packing service."""
 
-import re
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
-
-_PACKAGE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 
-def _validate_package_id(value: str) -> str:
-    """Normalize and validate a package identifier."""
-    stripped = value.strip()
-    if not stripped:
+def _validate_package_id(value: object) -> int | str:
+    """Validate a package identifier while preserving its original value."""
+    if isinstance(value, bool):
+        raise ValueError("Package ID must be an integer or string, not a boolean.")
+    if not isinstance(value, (int, str)):
+        raise ValueError("Package ID must be an integer or string.")
+    if isinstance(value, str) and not value.strip():
         raise ValueError("Package ID must not be empty or whitespace.")
-    if not _PACKAGE_ID_PATTERN.fullmatch(stripped):
-        raise ValueError(
-            "Package ID must start with an alphanumeric character and contain only "
-            "letters, digits, hyphens, or underscores (max 64 characters)."
-        )
-    return stripped
+    return value
+
+
+PackageId = Annotated[int | str, BeforeValidator(_validate_package_id)]
 
 
 class Package(BaseModel):
     """Input schema representing a single package to be packed."""
 
-    id: str = Field(..., description="Unique package identifier.")
+    id: PackageId = Field(..., description="Unique package identifier.")
     length: float = Field(
         ..., gt=0, allow_inf_nan=False, description="Package length (must be > 0)."
     )
@@ -38,28 +36,22 @@ class Package(BaseModel):
         ..., ge=0, allow_inf_nan=False, description="Package weight (must be >= 0)."
     )
 
-    @field_validator("id")
-    @classmethod
-    def validate_id(cls, value: str) -> str:
-        """Ensure package ID is non-empty and matches the allowed format."""
-        return _validate_package_id(value)
-
 
 class PackingRequest(BaseModel):
     """Request payload containing packages to allocate into shipping boxes."""
 
     packages: list[Package] = Field(
-        ..., min_length=1, description="Non-empty list of packages to pack."
+        ..., description="List of packages to pack."
     )
 
     @model_validator(mode="after")
     def validate_unique_package_ids(self) -> Self:
         """Reject requests containing duplicate package IDs."""
-        seen: set[str] = set()
+        seen: set[PackageId] = set()
         duplicates: list[str] = []
         for pkg in self.packages:
-            if pkg.id in seen and pkg.id not in duplicates:
-                duplicates.append(pkg.id)
+            if pkg.id in seen and str(pkg.id) not in duplicates:
+                duplicates.append(str(pkg.id))
             seen.add(pkg.id)
         if duplicates:
             raise ValueError(f"Duplicate package IDs found: {', '.join(duplicates)}")
@@ -72,7 +64,7 @@ class BoxAllocation(BaseModel):
     box_type: str = Field(
         ..., min_length=1, description="Identifier or name of the selected box type."
     )
-    package_ids: list[str] = Field(
+    package_ids: list[PackageId] = Field(
         ..., min_length=1, description="IDs of packages packed into this box."
     )
 
@@ -84,12 +76,6 @@ class BoxAllocation(BaseModel):
         if not stripped:
             raise ValueError("box_type must not be empty or whitespace.")
         return stripped
-
-    @field_validator("package_ids")
-    @classmethod
-    def validate_package_ids(cls, values: list[str]) -> list[str]:
-        """Validate each package ID in the allocation."""
-        return [_validate_package_id(v) for v in values]
 
 
 class PackingResponse(BaseModel):
